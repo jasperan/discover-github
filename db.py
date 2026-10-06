@@ -383,11 +383,15 @@ class DiscoverDB:
                 try:
                     cur.execute("""
                         MERGE INTO repo_categories rc
-                        USING DUAL ON (rc.repo_id = :1 AND rc.category = :2)
-                        WHEN MATCHED THEN UPDATE SET confidence = :3
+                        USING DUAL ON (rc.repo_id = :repo_id AND rc.category = :category)
+                        WHEN MATCHED THEN UPDATE SET confidence = :confidence
                         WHEN NOT MATCHED THEN INSERT (repo_id, category, confidence)
-                            VALUES (:1, :2, :3)
-                    """, [repo_id, cat["category"], cat.get("confidence", 1.0)])
+                            VALUES (:repo_id, :category, :confidence)
+                    """, {
+                        "repo_id": repo_id,
+                        "category": cat["category"],
+                        "confidence": cat.get("confidence", 1.0),
+                    })
                 except oracledb.DatabaseError as e:
                     logger.warning(f"Error saving category: {e}")
 
