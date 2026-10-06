@@ -259,9 +259,8 @@ class DiscoverDB:
     def record_snapshot(self, repo_id: int, breakout_score: float = 0.0):
         """Record today's metrics snapshot for trend tracking."""
         conn = self.connect()
-        cur = conn.cursor()
-
         try:
+            cur = conn.cursor()
             cur.execute("""
                 INSERT INTO repo_snapshots (
                     repo_id, snapshot_date, stars, forks, open_issues,
@@ -292,14 +291,18 @@ class DiscoverDB:
         Find semantically similar repos using vector cosine similarity.
         Returns list of {full_name, similarity, description, stars}.
         """
+        if not embedding:
+            return []
+
         conn = self.connect()
         try:
             cur = conn.cursor()
 
-            exclude_clause = ""
+            # Rows without an embedding have NULL distance; exclude them.
+            exclude_clause = "WHERE embedding IS NOT NULL"
             params = {"emb": str(embedding), "lim": limit}
             if exclude_full_name:
-                exclude_clause = "WHERE full_name != :excl"
+                exclude_clause += " AND full_name != :excl"
                 params["excl"] = exclude_full_name
 
             cur.execute(f"""
@@ -395,23 +398,26 @@ class DiscoverDB:
     def get_star_velocity(self, full_name: str, days: int = 7) -> Optional[float]:
         """
         Calculate star velocity (stars gained per day) by comparing
-        current stars to the oldest snapshot within the window.
+        current stars to the oldest snapshot within the window. Returns None
+        when no earlier-day snapshot exists so callers can fall back to an
+        age-based estimate instead of treating a new repo as 0 stars/day.
         """
         conn = self.connect()
         try:
             cur = conn.cursor()
 
             cur.execute("""
-                SELECT r.stars - NVL(s.stars, r.stars),
-                       GREATEST(TRUNC(SYSDATE) - NVL(s.snapshot_date, TRUNC(SYSDATE)), 1)
+                SELECT r.stars - s.stars,
+                       TRUNC(SYSDATE) - TRUNC(s.snapshot_date)
                 FROM repositories r
-                LEFT JOIN (
+                JOIN (
                     SELECT repo_id, stars, snapshot_date,
                            ROW_NUMBER() OVER (
                                PARTITION BY repo_id ORDER BY snapshot_date ASC
                            ) AS rn
                     FROM repo_snapshots
                     WHERE snapshot_date >= TRUNC(SYSDATE) - :1
+                      AND snapshot_date < TRUNC(SYSDATE)
                 ) s ON s.repo_id = r.id AND s.rn = 1
                 WHERE r.full_name = :2
             """, [days, full_name])
