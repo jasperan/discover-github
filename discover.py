@@ -57,7 +57,7 @@ def load_config(path: str = "config.yaml") -> dict:
         sys.exit(1)
 
     with open(config_path) as f:
-        return yaml.safe_load(f)
+        return yaml.safe_load(f) or {}
 
 
 def setup_logging(verbose: bool = False):
@@ -97,6 +97,15 @@ def run_pipeline(args):
         password=config.get("db_password", "discover_github"),
         dsn=config.get("db_dsn", "localhost:1525/FREEPDB1"),
     )
+    try:
+        _run_stages(args, gh, db, output_dir, today)
+    finally:
+        gh.close()
+        db.close()
+
+
+def _run_stages(args, gh, db, output_dir, today):
+    """Discover, dedupe, score, analyze and write outputs."""
     db.initialize_schema()
 
     logger.info(f"Database has {db.get_repo_count()} repos stored")
@@ -260,7 +269,7 @@ def run_pipeline(args):
 
     # --- Step 7: Generate content ---
     logger.info("Generating multi-platform content...")
-    formats = args.format.split(",") if args.format != "all" else ALL_FORMATS
+    formats = args.format  # validated and normalized in main()
 
     for (meta, score), analysis in zip(ranked, analyses):
         repo_dir = output_dir / meta.full_name.replace("/", "__")
@@ -341,10 +350,6 @@ def run_pipeline(args):
     logger.info(f"Done! Output saved to {output_dir}/")
     logger.info(f"Total repos in database: {db.get_repo_count()}")
 
-    # Cleanup
-    gh.close()
-    db.close()
-
 
 def main():
     parser = argparse.ArgumentParser(
@@ -408,6 +413,20 @@ Examples:
     )
 
     args = parser.parse_args()
+
+    if args.format.strip() == "all":
+        args.format = list(ALL_FORMATS)
+    else:
+        args.format = [f.strip() for f in args.format.split(",") if f.strip()]
+        unknown = [f for f in args.format if f not in ALL_FORMATS]
+        if unknown or not args.format:
+            parser.error(
+                f"invalid --format {unknown or args.format!r}; "
+                f"choose from {', '.join(ALL_FORMATS)} or 'all'"
+            )
+    if args.limit < 1:
+        parser.error("--limit must be >= 1")
+
     run_pipeline(args)
 
 
