@@ -28,6 +28,9 @@ def _load_model():
     logger.info("Loaded sentence-transformers model: all-MiniLM-L6-v2")
 
 
+_PREPROCESS_WINDOW = 4
+
+
 def generate_embedding(text: str, max_chars: int = 2000) -> list[float] | None:
     """
     Generate an EMBEDDING_DIM-dimensional embedding from text content.
@@ -40,7 +43,10 @@ def generate_embedding(text: str, max_chars: int = 2000) -> list[float] | None:
         List of EMBEDDING_DIM floats, or None when the text has no embeddable
         content (a zero vector has undefined cosine distance).
     """
-    clean_text = _preprocess_for_embedding(text or "")
+    # Bound untrusted repository text BEFORE regex cleaning: the markdown
+    # patterns backtrack quadratically on unclosed delimiters. Markdown/URL
+    # stripping shrinks text, so keep a generous window for the final slice.
+    clean_text = _preprocess_for_embedding((text or "")[: max_chars * _PREPROCESS_WINDOW])
     if not clean_text:
         return None
 
