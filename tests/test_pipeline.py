@@ -9,7 +9,7 @@ import re
 import sys
 import tempfile
 import unittest
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from unittest import mock
 
@@ -26,7 +26,7 @@ REPO_FILES = {
 
 def _meta(full_name):
     owner, name = full_name.split("/")
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     return RepoMetadata(
         full_name=full_name, owner=owner, name=name, description="A widget toolkit for tests",
         url=f"https://github.com/{full_name}", homepage=None, language="Python",

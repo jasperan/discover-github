@@ -35,6 +35,13 @@ SIGNALS = [
     "star_velocity", "freshness", "community_health",
     "adoption_signal", "activity_momentum", "documentation_quality",
 ]
+FORMAT_FILES = {
+    "twitter": "twitter_thread.txt",
+    "linkedin": "linkedin_post.txt",
+    "newsletter": "newsletter_entry.md",
+    "discord": "discord_embed.json",
+    "blog": "blog_post.md",
+}
 
 
 def _doc_meta(readme_chars=0, license_name=None, topics=(), description=None):
@@ -129,24 +136,16 @@ class CliContractTests(unittest.TestCase):
 
 
 class ContentFormatContractTests(unittest.TestCase):
-    FILES = {
-        "twitter": "twitter_thread.txt",
-        "linkedin": "linkedin_post.txt",
-        "newsletter": "newsletter_entry.md",
-        "discord": "discord_embed.json",
-        "blog": "blog_post.md",
-    }
-
     def test_one_file_per_format(self):
         registry = {k: v[0] for k, v in content_formatter.CONTENT_FORMATS.items()}
-        self.assertEqual(registry, self.FILES)
-        self.assertEqual(content_formatter.ALL_FORMATS, list(self.FILES))
+        self.assertEqual(registry, FORMAT_FILES)
+        self.assertEqual(content_formatter.ALL_FORMATS, list(FORMAT_FILES))
 
     def test_every_format_renders_and_unknown_is_rejected(self):
         meta = _doc_meta(5000, "MIT", "abc", "d" * 30)
         analysis = RepoAnalysis(repo_full_name="o/r", one_liner="Does a thing")
         score = scoring.compute_breakout_score(meta)
-        for fmt in self.FILES:
+        for fmt in FORMAT_FILES:
             text = content_formatter.build_repo_content(fmt, meta, analysis, score)
             self.assertTrue(text.strip(), fmt)
         with self.assertRaises(ValueError):
