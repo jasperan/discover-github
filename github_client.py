@@ -109,7 +109,9 @@ class GitHubClient:
 
         query_parts = [f"{date_field}:>{since_date}", f"stars:>={min_stars}"]
         if language:
-            query_parts.append(f"language:{language}")
+            # Quote so multi-word languages ("Objective-C++", "Jupyter Notebook")
+            # stay one qualifier instead of splitting the query.
+            query_parts.append(f'language:"{language}"' if " " in language else f"language:{language}")
 
         query = " ".join(query_parts)
         logger.info(f"Searching GitHub: {query}")
@@ -124,10 +126,15 @@ class GitHubClient:
             return []
 
         repos = []
-        for i, repo in enumerate(results):
-            if i >= limit:
-                break
-            repos.append(self._extract_metadata(repo))
+        try:
+            for i, repo in enumerate(results):
+                if i >= limit:
+                    break
+                repos.append(self._extract_metadata(repo))
+        except RateLimitExceededException:
+            logger.error("GitHub API rate limit hit mid-search; returning partial results.")
+        except GithubException as e:
+            logger.error(f"GitHub API error during search: {e}")
 
         logger.info(f"Discovered {len(repos)} repositories")
         return repos
@@ -148,64 +155,91 @@ class GitHubClient:
         params = STRATEGIES[strategy]
         return self._search(limit=limit, language=language, **params)
 
-    def enrich_repo(self, meta: RepoMetadata) -> RepoMetadata:
+    # Longest rate-limit wait (seconds) we are willing to sit through per attempt.
+    MAX_RATE_LIMIT_WAIT = 120
+
+    def enrich_repo(self, meta: RepoMetadata, max_attempts: int = 3) -> RepoMetadata:
         """
         Enrich a RepoMetadata with additional API calls:
         - Contributor count
         - Recent commit count (last 7 days)
         - CI detection
         - README content (using correct default branch)
+
+        On a rate limit, waits for the window to reset if that is short,
+        otherwise gives up and returns the metadata un-enriched.
         """
-        try:
-            repo = self.gh.get_repo(meta.full_name)
-
-            # Contributor count (paginated, cap at 500 to save API calls)
+        for attempt in range(1, max_attempts + 1):
             try:
-                contributors = repo.get_contributors()
-                meta.contributor_count = min(contributors.totalCount, 500)
-            except GithubException:
-                meta.contributor_count = 0
-
-            # Recent commits (last 7 days)
-            since = datetime.now(timezone.utc) - timedelta(days=7)
-            try:
-                commits = repo.get_commits(since=since)
-                meta.recent_commit_count = min(commits.totalCount, 1000)
-            except GithubException:
-                meta.recent_commit_count = 0
-
-            # CI detection
-            try:
-                repo.get_contents(".github/workflows")
-                meta.has_ci = True
-            except GithubException:
-                meta.has_ci = False
-
-            # README content (uses correct default branch automatically)
-            try:
-                readme = repo.get_readme()
-                meta.readme_content = readme.decoded_content.decode("utf-8", errors="replace")
-            except GithubException:
-                meta.readme_content = None
-
-        except RateLimitExceededException:
-            logger.warning(f"Rate limit hit while enriching {meta.full_name}, retrying with backoff...")
-            for attempt in range(3):
-                wait = 2 ** (attempt + 1)  # 2, 4, 8 seconds
-                logger.info(f"  Backoff attempt {attempt + 1}/3: waiting {wait}s...")
+                self._enrich_once(meta)
+                return meta
+            except RateLimitExceededException:
+                wait = self._seconds_until_reset()
+                if attempt == max_attempts or wait > self.MAX_RATE_LIMIT_WAIT:
+                    logger.error(
+                        f"Rate limit exceeded enriching {meta.full_name} "
+                        f"(reset in {wait}s); leaving it un-enriched"
+                    )
+                    return meta
+                logger.warning(
+                    f"Rate limit hit enriching {meta.full_name}; "
+                    f"waiting {wait}s (attempt {attempt}/{max_attempts})"
+                )
                 time.sleep(wait)
-                try:
-                    return self.enrich_repo(meta)
-                except RateLimitExceededException:
-                    if attempt == 2:
-                        logger.error(f"Rate limit still exceeded after 3 retries for {meta.full_name}")
-                except GithubException as retry_err:
-                    logger.warning(f"Retry failed for {meta.full_name}: {retry_err}")
-                    break
-        except GithubException as e:
-            logger.warning(f"Error enriching {meta.full_name}: {e}")
-
+            except GithubException as e:
+                logger.warning(f"Error enriching {meta.full_name}: {e}")
+                return meta
         return meta
+
+    def _seconds_until_reset(self) -> int:
+        """Seconds until the core rate-limit window resets (at least 1)."""
+        try:
+            reset = self.gh.get_rate_limit().core.reset
+            if reset.tzinfo is None:
+                reset = reset.replace(tzinfo=timezone.utc)
+            return max(1, int((reset - datetime.now(timezone.utc)).total_seconds()) + 1)
+        except Exception:
+            return self.MAX_RATE_LIMIT_WAIT + 1
+
+    def _enrich_once(self, meta: RepoMetadata) -> None:
+        """One enrichment pass. Rate-limit errors propagate; other per-call
+        API errors degrade that single field to its default."""
+        repo = self.gh.get_repo(meta.full_name)
+
+        # Contributor count (paginated, cap at 500 to save API calls)
+        try:
+            meta.contributor_count = min(repo.get_contributors().totalCount, 500)
+        except RateLimitExceededException:
+            raise
+        except GithubException:
+            meta.contributor_count = 0
+
+        # Recent commits (last 7 days)
+        since = datetime.now(timezone.utc) - timedelta(days=7)
+        try:
+            meta.recent_commit_count = min(repo.get_commits(since=since).totalCount, 1000)
+        except RateLimitExceededException:
+            raise
+        except GithubException:
+            meta.recent_commit_count = 0
+
+        # CI detection
+        try:
+            repo.get_contents(".github/workflows")
+            meta.has_ci = True
+        except RateLimitExceededException:
+            raise
+        except GithubException:
+            meta.has_ci = False
+
+        # README content (uses correct default branch automatically)
+        try:
+            readme = repo.get_readme()
+            meta.readme_content = readme.decoded_content.decode("utf-8", errors="replace")
+        except RateLimitExceededException:
+            raise
+        except GithubException:
+            meta.readme_content = None
 
     def _extract_metadata(self, repo) -> RepoMetadata:
         """Extract RepoMetadata from a PyGithub Repository object."""

@@ -248,10 +248,22 @@ class RepoAnalyzer:
 
         # Copy every LLM-supplied field; repo_full_name and raw_summary are set
         # by us, not the model, so they are skipped.
+        # Values of the wrong JSON type are dropped: a string where a list is
+        # expected would otherwise be sliced/iterated character by character.
+        if not isinstance(data, dict):
+            analysis.one_liner = response_text[:200]
+            return analysis
         for f in fields(RepoAnalysis):
             if f.name in ("repo_full_name", "raw_summary") or f.name not in data:
                 continue
-            setattr(analysis, f.name, data[f.name])
+            value = data[f.name]
+            if isinstance(getattr(analysis, f.name), list):
+                if not isinstance(value, list):
+                    continue
+                value = [str(v) for v in value]
+            elif not isinstance(value, str):
+                continue
+            setattr(analysis, f.name, value)
 
         return analysis
 
